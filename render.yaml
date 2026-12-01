@@ -4,6 +4,8 @@ services:
    runtime: docker
    dockerfilePath: ./Dockerfile
    plan: free
+   # デプロイは、openbao.yml だけが行う（wrapped token が、毎回、新しく要るため）
+   autoDeploy: false
    envVars:
      - key: VIKUNJA_DATABASE_TYPE
        value: postgres
@@ -61,7 +63,7 @@ services:
        value: "structured"
      # ---- IPゲート（GATE_DB_USER / GATE_DB_PASSWORD は、Agentが出すので、ここには書かない）----
      - key: GATE_MODE
-       value: "observe"
+       value: "enforce"
      - key: GATE_DB_HOST
        value: "aws-0-us-west-2.pooler.supabase.com"
      - key: GATE_DB_PORT
