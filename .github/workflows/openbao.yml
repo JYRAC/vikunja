@@ -21,6 +21,14 @@ env:
   OPENBAO_NB_NAME: "openbao.netbird.cloud"
 
 jobs:
+  # デプロイと並行して、Trivyで検査する（通知のみ。デプロイは止めない）
+  scan:
+    uses: ./.github/workflows/trivy.yml
+    with:
+      ref: ${{ inputs.commit }}
+      reason: deploy
+    secrets: inherit
+
   deploy:
     runs-on: ubuntu-latest
     steps:

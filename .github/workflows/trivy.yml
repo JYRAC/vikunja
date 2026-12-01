@@ -1,0 +1,209 @@
+name: Trivy scan
+
+# Dockerfile からイメージをビルドして Trivy で脆弱性を検査し、
+# HIGH / CRITICAL（修正版があるもの）が見つかったら Discord に通知する。
+#   - 定期: 6時間ごと(UTC)
+#   - 手動: workflow_dispatch
+#   - デプロイ時: openbao.yml から workflow_call で呼ぶ（デプロイは止めない）
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      renotify:
+        description: "true = 通知済みの指摘も、もう一度通知する(動作確認用)"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      ref:
+        description: "検査するコミットSHA(空ならデフォルトブランチ)"
+        type: string
+        default: ""
+      reason:
+        description: "通知に表示する理由(deploy など)"
+        type: string
+        default: ""
+    secrets:
+      DISCORD_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # 0.69.4〜0.69.6 は侵害された版。使わないこと。上げるときは公式リリースを確認してから。
+  TRIVY_VERSION: "0.70.0"
+  SEVERITY: "HIGH,CRITICAL"
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        # actions/checkout v4.2.2（タグではなくSHAで固定）
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install Trivy
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          TGZ="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$BASE/$TGZ"
+          curl -fsSLO "$BASE/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${TGZ}\$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf "$TGZ" trivy
+          sudo install -m 0755 trivy /usr/local/bin/trivy
+          trivy --version
+
+      - name: Build image
+        run: docker build -t vikunja:scan .
+
+      - name: Scan image
+        run: |
+          set -euo pipefail
+          # 検出しても、ここでは失敗にしない（通知は次のステップ）。検査自体の失敗だけが失敗になる。
+          trivy image \
+            --scanners vuln \
+            --severity "$SEVERITY" \
+            --ignore-unfixed \
+            --format json \
+            --output trivy.json \
+            --exit-code 0 \
+            vikunja:scan
+
+      # 通知済みの指摘の一覧(.trivy-seen/seen.txt)を、前回の実行から引き継ぐ。
+      # 新しい指摘だけを通知するために使う。無くなっても、再通知が起きるだけ。
+      - name: Restore notified findings
+        # actions/cache v4.2.3（タグではなくSHAで固定）
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: .trivy-seen
+          key: trivy-seen-${{ github.run_id }}
+          restore-keys: |
+            trivy-seen-
+
+      - name: Notify Discord
+        id: notify
+        env:
+          RENOTIFY: ${{ inputs.renotify }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          REASON: ${{ inputs.reason || github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+
+          # 同じCVEが複数の対象に出ることがあるので、(CVE, パッケージ, 対象) で重複を除く
+          jq '[.Results[]? | .Target as $t | .Vulnerabilities[]?
+               | {id: .VulnerabilityID, sev: .Severity, pkg: .PkgName,
+                  inst: .InstalledVersion, fix: (.FixedVersion // "-"), target: $t}]
+              | unique_by([.id, .pkg, .target])
+              | sort_by(.sev, .id)' trivy.json > findings.json
+
+          # 通知済みの一覧と比べて、新しい指摘だけを残す
+          mkdir -p .trivy-seen
+          [ "${RENOTIFY:-}" = "true" ] && : > .trivy-seen/seen.txt
+          touch .trivy-seen/seen.txt
+          jq -r '.[] | [.id, .pkg, .target] | join("|")' findings.json | sort -u > current.txt
+          grep -Fxv -f .trivy-seen/seen.txt current.txt > new.txt || true
+          jq --rawfile new new.txt \
+            '($new | split("\n") | map(select(length > 0))) as $n
+             | [.[] | select(([.id, .pkg, .target] | join("|")) as $k | any($n[]; . == $k))]' \
+            findings.json > new-findings.json
+
+          # 通知に成功した(または通知が要らない)ときだけ、通知済みの一覧を更新する。
+          # 一覧は「いま出ている指摘」そのものにするので、直った指摘は一覧から消え、再発すれば再通知される。
+          commit_seen() {
+            if ! cmp -s current.txt .trivy-seen/seen.txt; then
+              cp current.txt .trivy-seen/seen.txt
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+
+          ALL=$(jq 'length' findings.json)
+          CRIT=$(jq '[.[] | select(.sev=="CRITICAL")] | length' new-findings.json)
+          HIGH=$(jq '[.[] | select(.sev=="HIGH")] | length' new-findings.json)
+          TOTAL=$((CRIT + HIGH))
+          KNOWN=$((ALL - TOTAL))
+          COMMIT=$(git rev-parse --short HEAD)
+
+          {
+            echo "### Trivy ($REASON, $COMMIT)"
+            echo "新規: CRITICAL $CRIT / HIGH $HIGH、通知済み: $KNOWN 件"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$TOTAL" -eq 0 ]; then
+            echo "no new findings (known: $KNOWN)"
+            commit_seen
+            exit 0
+          fi
+
+          MAX=15
+          DESC=$(jq -r --argjson max "$MAX" \
+            '.[:$max][] | "• **\(.sev)** `\(.id)` \(.pkg) \(.inst) → \(.fix)\n　└ \(.target)"' new-findings.json)
+          if [ "$TOTAL" -gt "$MAX" ]; then
+            DESC="${DESC}"$'\n'"…ほか $((TOTAL - MAX)) 件"
+          fi
+          if [ "$KNOWN" -gt 0 ]; then
+            DESC="${DESC}"$'\n'"（通知済みの $KNOWN 件は省略）"
+          fi
+          echo "$DESC" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -z "${DISCORD_WEBHOOK_URL:-}" ]; then
+            echo "::warning::DISCORD_WEBHOOK_URL が未設定なので、通知しません"
+            exit 0
+          fi
+
+          if [ "$CRIT" -gt 0 ]; then COLOR=15158332; else COLOR=15105570; fi
+
+          PAYLOAD=$(jq -n \
+            --arg title "Trivy 新規: CRITICAL $CRIT / HIGH $HIGH" \
+            --arg url "$RUN_URL" \
+            --arg desc "$DESC" \
+            --arg footer "${GITHUB_REPOSITORY} @ ${COMMIT} (${REASON})" \
+            --argjson color "$COLOR" \
+            '{username: "Trivy",
+              allowed_mentions: {parse: []},
+              embeds: [{title: $title, url: $url,
+                        description: ($desc | .[0:4000]),
+                        color: $color,
+                        footer: {text: $footer}}]}')
+
+          CODE=$(curl -sS -o /tmp/discord.out -w '%{http_code}' \
+            -H 'Content-Type: application/json' -d "$PAYLOAD" "$DISCORD_WEBHOOK_URL")
+          if [ "$CODE" != "204" ]; then
+            echo "::error::Discord への通知に失敗しました (HTTP $CODE)"
+            cat /tmp/discord.out
+            exit 1
+          fi
+          echo "notified"
+          commit_seen
+
+      - name: Save notified findings
+        if: steps.notify.outputs.changed == 'true'
+        # actions/cache v4.2.3（タグではなくSHAで固定）
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: .trivy-seen
+          key: trivy-seen-${{ github.run_id }}
+
+      # 検査そのものが壊れたときも気づけるように（黙って止まるのが一番まずい）
+      - name: Notify Discord (scan failed)
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -n "${DISCORD_WEBHOOK_URL:-}" ] || exit 0
+          PAYLOAD=$(jq -n --arg url "$RUN_URL" \
+            '{username: "Trivy", allowed_mentions: {parse: []},
+              content: ("⚠️ Trivy の検査ジョブが失敗しました: " + $url)}')
+          curl -sS -o /dev/null -H 'Content-Type: application/json' \
+            -d "$PAYLOAD" "$DISCORD_WEBHOOK_URL" || true
