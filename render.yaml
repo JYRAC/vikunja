@@ -7,28 +7,13 @@ services:
    # デプロイは、openbao.yml だけが行う（wrapped token が、毎回、新しく要るため）
    autoDeploy: false
    envVars:
+     # SQLite。Litestream が rclone（S3）の vikunja-db バケットに退避する
      - key: VIKUNJA_DATABASE_TYPE
-       value: postgres
-     - key: VIKUNJA_DATABASE_HOST
-       value: "aws-0-us-west-2.pooler.supabase.com"
-     - key: VIKUNJA_DATABASE_PORT
-       value: "6543"
-     - key: VIKUNJA_DATABASE_USER
-       value: "vikunja_pg.kuajmlczxracqobxkzee"
-     - key: VIKUNJA_DATABASE_DATABASE
-       value: "postgres"
-     - key: VIKUNJA_DATABASE_SSLMODE
-       value: "require"
-     - key: VIKUNJA_DATABASE_SCHEMA
-       value: "vikunja"
-     # Vikunja の既定は、接続の寿命が10秒(maxconnectionlifetime=10000)。10秒ごとに接続を捨てて
-     # つなぎ直すので、そのたびに Supavisor から TLS と認証の応答が出て、Egress を消費していた。
-     - key: VIKUNJA_DATABASE_MAXCONNECTIONLIFETIME
-       value: "1800000"   # 30分(ミリ秒)
-     - key: VIKUNJA_DATABASE_MAXIDLECONNECTIONS
-       value: "4"
-     - key: VIKUNJA_DATABASE_MAXOPENCONNECTIONS
-       value: "10"
+       value: sqlite
+     - key: VIKUNJA_DATABASE_PATH
+       value: "/data/vikunja.db"
+     - key: RCLONE_NB_ADDR
+       value: "100.125.61.26:8210"
      - key: VIKUNJA_SERVICE_PUBLICURL
        value: "https://vikunja.jyrac.stki.org"
      - key: VIKUNJA_CORS_ENABLE

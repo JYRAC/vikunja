@@ -68,6 +68,14 @@ else
 fi
 echo "CASDOOR_VIA=$CASDOOR_VIA host=$CASDOOR_HOST"
 
+# rclone（S3）へも NetBird 経由で出る。nbtcp をもう1本動かし、TLS は終わらせずに流す。
+if [ -z "${RCLONE_NB_ADDR:-}" ]; then
+  echo "NB: RCLONE_NB_ADDR が空です。DB の復元ができないので、起動しません" >&2
+  exit 1
+fi
+CASDOOR_NB_ADDR="$RCLONE_NB_ADDR" NBTCP_LISTEN=127.0.0.1:8210 nbtcp >&2 &
+echo "127.0.0.1 rclone.netbird.cloud" >> /etc/hosts
+
 unwrap() {
   bao unwrap -field=token "$OPENBAO_WRAPPED_TOKEN" 2>/tmp/unwrap.err
 }

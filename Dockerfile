@@ -65,6 +65,15 @@ RUN apk add --no-cache curl && \
     tar -xzf /tmp/netbird.tar.gz -C /tmp/netbird-bin netbird
 
 
+# Litestream を取得
+FROM alpine:3.24 AS litestream-download
+ARG LITESTREAM_VERSION=0.5.17
+RUN apk add --no-cache curl && \
+    curl -fsSL -o /tmp/litestream.tar.gz \
+      "https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}/litestream-${LITESTREAM_VERSION}-linux-x86_64.tar.gz" && \
+    tar -xzf /tmp/litestream.tar.gz -C /tmp litestream
+
+
 # 最終イメージ
 FROM alpine:3.24
 
@@ -94,12 +103,18 @@ COPY openbao/ca.crt /etc/openbao/ca.crt
 RUN tr -d '\r' < /etc/openbao/ca.crt > /tmp/ca.lf && \
     cat /etc/ssl/certs/ca-certificates.crt /tmp/ca.lf > /etc/openbao/vikunja-trust.crt && \
     rm /tmp/ca.lf
+# rclone の自己署名（PKI から発行できないときの戻り先）も、信頼に足す
+COPY openbao/rclone-ca.crt /tmp/rclone-ca.crt
+RUN tr -d '\r' < /tmp/rclone-ca.crt >> /etc/openbao/vikunja-trust.crt && rm /tmp/rclone-ca.crt && mkdir -p /data
+COPY --from=litestream-download /tmp/litestream /usr/local/bin/litestream
+COPY openbao/litestream.yml /etc/litestream.yml
+COPY openbao/start.sh /start.sh
 COPY openbao/agent.hcl /etc/openbao/agent.hcl
 COPY openbao/entrypoint.sh /entrypoint.sh
 COPY openbao/netbird-up.sh /netbird-up.sh
 
-RUN sed -i 's/\r$//' /entrypoint.sh /netbird-up.sh && \
-    chmod +x /entrypoint.sh /netbird-up.sh
+RUN sed -i 's/\r$//' /entrypoint.sh /netbird-up.sh /start.sh && \
+    chmod +x /entrypoint.sh /netbird-up.sh /start.sh
 
 EXPOSE 3456
 

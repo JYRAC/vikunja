@@ -9,12 +9,13 @@ auto_auth {
   }
 }
 
-env_template "VIKUNJA_DATABASE_USER" {
-  contents = "{{ with secret \"database/creds/vikunja\" }}{{ .Data.username }}.kuajmlczxracqobxkzee{{ end }}"
+# GATE_ で始めると、ゲートが Vikunja には渡さない（Litestream はゲートの外側なので読める）
+env_template "GATE_S3_ACCESS_KEY" {
+  contents = "{{ with secret \"kv/data/secrets/shared/rclone-gdrive\" }}{{ .Data.data.access_key }}{{ end }}"
 }
 
-env_template "VIKUNJA_DATABASE_PASSWORD" {
-  contents = "{{ with secret \"database/creds/vikunja\" }}{{ .Data.password }}{{ end }}"
+env_template "GATE_S3_SECRET_KEY" {
+  contents = "{{ with secret \"kv/data/secrets/shared/rclone-gdrive\" }}{{ .Data.data.secret_key }}{{ end }}"
 }
 
 env_template "VIKUNJA_AUTH_OPENID_PROVIDERS_CASDOOR_CLIENTSECRET" {
@@ -40,7 +41,7 @@ exec {
     "-u", "HTTPS_PROXY", "-u", "HTTP_PROXY", "-u", "NO_PROXY",
     "-u", "https_proxy", "-u", "http_proxy", "-u", "no_proxy",
     "-u", "BAO_ADDR", "-u", "BAO_CACERT", "-u", "BAO_TLS_SERVER_NAME", "-u", "BAO_CLIENT_TIMEOUT",
-    "/app/gate"
+    "/start.sh"
   ]
   restart_on_secret_changes = "always"
 }
