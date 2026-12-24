@@ -1,27 +1,10 @@
 
-# Go製IPゲートをビルド
-#   gate.go（ゲートと監視）と policy.go（許可リストの読み込み）を、
-#   Goモジュールとしてビルドする。
-#   go.sum はビルド時に pgx の版から作る。
-#   pgx の版を上げるときは PGX_VERSION を書き換える。
-#   pgx の依存（golang.org/x/text など）は、go get -u で、ビルド時点の最新の minor/patch にする
-#   （pgx が宣言している最低限の版のままだと、修正版が出ても上がらないため）。
-#   Render はビルドのキャッシュを使うので、この RUN は、gate.go / policy.go / PGX_VERSION が
-#   変わるか、キャッシュを消すまで、再実行されない。依存だけ更新したいときは、Render で
-#   「Clear build cache & deploy」を実行する。
+# Go製IPゲートをビルド（標準ライブラリだけ）
 FROM golang:1.27-alpine AS gate-build
-
-ENV GOTOOLCHAIN=auto \
-    CGO_ENABLED=0
-
-ARG PGX_VERSION=v5.9.2
-
+ENV CGO_ENABLED=0
 WORKDIR /src
 COPY gate.go policy.go ./
-
 RUN go mod init gate && \
-    go get -u github.com/jackc/pgx/v5@${PGX_VERSION} && \
-    go mod tidy && \
     go build -trimpath -ldflags="-s -w" -o /out/gate .
 
 

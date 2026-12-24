@@ -2,7 +2,7 @@ package main
 
 // Vikunja の前に置く、IPゲート兼プロセス監視。
 //
-// 環境変数（すべて任意。DB関連は、観察モードなら無くても動く）:
+// 環境変数（GATE_POLICY_* は enforce で必須）:
 //   PORT                        公開側ポート（Renderが設定）
 //   GATE_MODE                   observe（既定）/ enforce
 //   GATE_UPSTREAM               既定 127.0.0.1:3457
@@ -14,8 +14,7 @@ package main
 //   GATE_DENIED_URL             既定 https://gate.jyrac.stki.org/denied（?ip=<IP> を付けて飛ばす）
 //   GATE_LOG_ALLOWED            1 のとき、許可したリクエストも、応答後に GATE_ACCESS として記録する
 //                               （ip / method / path / status / reason。アラートの突き合わせ用）
-//   GATE_DB_HOST / GATE_DB_PORT(6543) / GATE_DB_NAME(postgres) / GATE_DB_USER / GATE_DB_PASSWORD
-//   GATE_DB_SSLMODE(require) / GATE_DB_SSLROOTCERT
+//   GATE_POLICY_URL / GATE_POLICY_APP / GATE_POLICY_KEY  許可・拒否リストの取得元。policy.go
 //
 // GATE_ で始まる環境変数は、Vikunja の子プロセスには渡さない。
 
@@ -347,26 +346,22 @@ func main() {
 	upstream := getenv("GATE_UPSTREAM", "127.0.0.1:3457")
 	enforce := os.Getenv("GATE_MODE") == "enforce"
 
-	db := DBConfig{
-		Host:        os.Getenv("GATE_DB_HOST"),
-		Port:        getenv("GATE_DB_PORT", "6543"),
-		Name:        getenv("GATE_DB_NAME", "postgres"),
-		User:        os.Getenv("GATE_DB_USER"),
-		Password:    os.Getenv("GATE_DB_PASSWORD"),
-		SSLMode:     getenv("GATE_DB_SSLMODE", "require"),
-		SSLRootCert: os.Getenv("GATE_DB_SSLROOTCERT"),
+	source := PolicyConfig{
+		URL: os.Getenv("GATE_POLICY_URL"),
+		App: os.Getenv("GATE_POLICY_APP"),
+		Key: os.Getenv("GATE_POLICY_KEY"),
 	}
-	hasDB := db.Host != "" && db.User != "" && db.Password != ""
-	if enforce && !hasDB {
-		log.Fatal("GATE_MODE=enforce には GATE_DB_HOST / GATE_DB_USER / GATE_DB_PASSWORD が必要です")
+	sourceErr := source.validate()
+	if enforce && sourceErr != nil {
+		log.Fatalf("GATE_MODE=enforce: %v", sourceErr)
 	}
 
 	store := &Store{}
 	ctx, stop := context.WithCancel(context.Background())
-	if hasDB {
-		go store.Run(ctx, db, 30*time.Second)
+	if sourceErr == nil {
+		go store.Run(ctx, source, 30*time.Second)
 	} else {
-		log.Printf("GATE_NO_DB GATE_DB_* が未設定のため、許可リストを読みません（観察のみ）")
+		log.Printf("GATE_NO_POLICY %v（観察のみ）", sourceErr)
 	}
 
 	mode := "observe"
@@ -404,7 +399,7 @@ func main() {
 	}()
 
 	cmd := exec.Command("/app/vikunja/vikunja")
-	// GATE_* は、Vikunja には渡さない（DBの資格情報などを、アプリの環境に出さない）
+	// GATE_* は、Vikunja には渡さない（取得用の鍵などを、アプリの環境に出さない）
 	cmd.Env = setEnv(dropEnvPrefix(os.Environ(), "GATE_"), "VIKUNJA_SERVICE_INTERFACE", upstream)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

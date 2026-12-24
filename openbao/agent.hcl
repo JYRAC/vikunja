@@ -22,14 +22,10 @@ env_template "VIKUNJA_AUTH_OPENID_PROVIDERS_CASDOOR_CLIENTSECRET" {
   contents = "{{ with secret \"kv/data/secrets/vikunja/config\" }}{{ .Data.data.casdoor_client_secret }}{{ end }}"
 }
 
-# ゲート専用の、読み取りだけのDB資格情報（Vikunja本体のロールとは別）。
-# GATE_ で始まる環境変数は、ゲートが Vikunja の子プロセスには渡さない。
-env_template "GATE_DB_USER" {
-  contents = "{{ with secret \"database/creds/gate-reader\" }}{{ .Data.username }}.kuajmlczxracqobxkzee{{ end }}"
-}
-
-env_template "GATE_DB_PASSWORD" {
-  contents = "{{ with secret \"database/creds/gate-reader\" }}{{ .Data.password }}{{ end }}"
+# ゲートが、許可・拒否リストを取得するときの署名の鍵（gate Worker の GATE_POLICY_KEY と同じ値）。
+# GATE_ で始まる環境変数は、ゲートがアプリの子プロセスには渡さない。
+env_template "GATE_POLICY_KEY" {
+  contents = "{{ with secret \"kv/data/secrets/shared/gate\" }}{{ .Data.data.gate_policy_key }}{{ end }}"
 }
 
 # ゲートは、`env -u` を通して起動する。Agent が OpenBao に出るための設定（SOCKS5 のプロキシ、
