@@ -21,7 +21,7 @@ RUN go mod init nbtcp && \
 
 
 # Vikunja本体
-FROM vikunja/vikunja:2.8.0 AS vikunja
+FROM vikunja/vikunja:2.9.1 AS vikunja
 
 
 # OpenBao CLIを取得
